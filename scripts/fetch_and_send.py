@@ -12,7 +12,7 @@ from google import genai
 from google.genai import types
 
 DEFAULT_TO_EMAIL = "linyuhan12345@qq.com"
-DEFAULT_MODEL = "gemini-2.5-flash"
+DEFAULT_MODEL = "gemini-3.5-flash-lite"
 
 SMTP_PRESETS = {
     "qq.com": ("smtp.qq.com", 465),
