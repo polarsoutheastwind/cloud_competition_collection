@@ -7,10 +7,6 @@ on:
   # 支持在 GitHub Actions 页面随时手动点击「Run workflow」测试
   workflow_dispatch:
 
-permissions:
-  contents: read
-  models: read
-
 jobs:
   collect-and-email:
     runs-on: ubuntu-latest
@@ -28,11 +24,11 @@ jobs:
 
       - name: Collect competitions and send email
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
+          DEEPSEEK_MODEL: ${{ vars.DEEPSEEK_MODEL }}
           SMTP_USER: ${{ secrets.SMTP_USER }}
           SMTP_PASS: ${{ secrets.SMTP_PASS }}
           SMTP_HOST: ${{ secrets.SMTP_HOST }}
           SMTP_PORT: ${{ secrets.SMTP_PORT }}
           TO_EMAIL: ${{ secrets.TO_EMAIL }}
-          LLM_MODEL: ${{ vars.LLM_MODEL }}
         run: python scripts/fetch_and_send.py
