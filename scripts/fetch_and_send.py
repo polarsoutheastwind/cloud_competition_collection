@@ -79,7 +79,7 @@ def deepseek_search(api_key: str, now_bj: dt.datetime) -> list[dict[str, str]]:
                         "title": title,
                         "url": url,
                         "summary": summary,
-                        "content": content[:1200],
+                        "content": content[:800],
                     }
                 )
         except Exception as exc:
@@ -128,22 +128,40 @@ def summarize_from_search(
 5. 直接输出干净的 Markdown 正文，不要加多余开场白或寒暄。"""
 
     client = OpenAI(base_url=DEEPSEEK_BASE_URL, api_key=api_key)
+    messages = [
+        {
+            "role": "system",
+            "content": "你是一名专业的 AI 与算法竞赛情报整理助手，只基于真实检索材料提取有效赛事信息，严格去噪、绝不编造日期或链接。",
+        },
+        {"role": "user", "content": prompt},
+    ]
+
     response = client.chat.completions.create(
         model=model,
-        messages=[
-            {
-                "role": "system",
-                "content": "你是一名专业的 AI 与算法竞赛情报整理助手，只基于真实检索材料提取有效赛事信息，严格去噪、绝不编造日期或链接。",
-            },
-            {"role": "user", "content": prompt},
-        ],
+        messages=messages,
         temperature=0.2,
-        max_tokens=3000,
+        max_tokens=16384,
     )
 
-    content = (response.choices[0].message.content or "").strip()
+    choice = response.choices[0]
+    content = (choice.message.content or "").strip()
     if not content:
-        raise RuntimeError("DeepSeek 返回内容为空。")
+        print(
+            f"[WARN] 首次调用返回空 content（finish_reason={choice.finish_reason}），尝试关闭思考模式重试...",
+            file=sys.stderr,
+        )
+        response = client.chat.completions.create(
+            model=model,
+            messages=messages,
+            temperature=0.2,
+            max_tokens=8192,
+            extra_body={"thinking": {"type": "disabled"}},
+        )
+        choice = response.choices[0]
+        content = (choice.message.content or "").strip()
+
+    if not content:
+        raise RuntimeError(f"DeepSeek 返回内容为空（finish_reason={choice.finish_reason}）。")
     return content
 
 
