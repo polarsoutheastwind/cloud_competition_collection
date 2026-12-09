@@ -1,0 +1,34 @@
+name: 每周大模型与算法比赛汇总
+
+on:
+  schedule:
+    # 北京时间每周五 09:00 = UTC 每周五 01:00
+    - cron: "0 1 * * 5"
+  # 支持在 GitHub Actions 页面随时手动点击「Run workflow」测试
+  workflow_dispatch:
+
+jobs:
+  collect-and-email:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Collect competitions and send email
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          SMTP_USER: ${{ secrets.SMTP_USER }}
+          SMTP_PASS: ${{ secrets.SMTP_PASS }}
+          SMTP_HOST: ${{ secrets.SMTP_HOST }}
+          SMTP_PORT: ${{ secrets.SMTP_PORT }}
+          TO_EMAIL: ${{ secrets.TO_EMAIL }}
+          GEMINI_MODEL: ${{ vars.GEMINI_MODEL }}
+        run: python scripts/fetch_and_send.py
