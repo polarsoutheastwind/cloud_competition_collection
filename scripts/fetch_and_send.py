@@ -3,16 +3,18 @@ import datetime as dt
 import os
 import smtplib
 import sys
+import time
 from email.header import Header
 from email.mime.text import MIMEText
 from email.utils import formataddr
 
 import markdown
-from google import genai
-from google.genai import types
+from ddgs import DDGS
+from openai import OpenAI
 
 DEFAULT_TO_EMAIL = "linyuhan12345@qq.com"
-DEFAULT_MODEL = "gemini-3.5-flash-lite"
+DEFAULT_MODEL = "openai/gpt-4o-mini"
+GITHUB_MODELS_ENDPOINT = "https://models.github.ai/inference"
 
 SMTP_PRESETS = {
     "qq.com": ("smtp.qq.com", 465),
@@ -23,73 +25,127 @@ SMTP_PRESETS = {
 }
 
 
-def get_beijing_today() -> str:
+def get_beijing_now() -> dt.datetime:
     tz_bj = dt.timezone(dt.timedelta(hours=8))
-    return dt.datetime.now(tz_bj).strftime("%Y-%m-%d")
+    return dt.datetime.now(tz_bj)
 
 
-def build_prompt(today: str) -> str:
-    return f"""今天是 {today}（北京时间）。请你联网搜索当前**正在开放报名**或**即将开放报名**的大模型与算法类竞赛，重点覆盖以下平台：
-1. 华为昇腾（昇腾AI创新大赛、算子挑战赛、昇思相关赛事等）
-2. 阿里云（天池大赛、通义相关赛事等）
-3. 腾讯（腾讯广告算法大赛、开悟、犀牛鸟、混元相关赛事等）
-4. 其他知名 AI 与算法竞赛平台（如 CCF BDCI、DataFountain、Kaggle 等）
+def search_competitions(now_bj: dt.datetime) -> list[dict[str, str]]:
+    year = now_bj.year
+    next_year = year + 1
+    queries = [
+        ("华为昇腾", f"华为昇腾 大模型 算法 创新大赛 算子挑战赛 报名 截止时间 {year} {next_year}"),
+        ("阿里云天池", f"阿里云 天池 大模型 算法 竞赛 报名 截止时间 {year} {next_year}"),
+        ("腾讯", f"腾讯 大模型 算法 比赛 广告算法大赛 开悟 犀牛鸟 报名 截止时间 {year} {next_year}"),
+        ("综合平台", f"大模型 算法 竞赛 比赛 报名 截止时间 CCF DataFountain Kaggle {year} {next_year}"),
+    ]
 
-要求：
-- 严格以 {today} 为基准，优先筛选**报名尚未截止**的比赛；如果某个重点大厂当前暂无正在报名的赛事，简要说明下一届预计时间即可。
-- 按平台分节输出，每个比赛必须包含以下字段：
-  - **主办方**
-  - **报名时间 / 报名截止时间**（请标明具体日期；如官网未公布开始时间则写明截止时间）
-  - **比赛内容简要概括**（赛题方向、亮点或奖金池）
-  - **官方链接**（尽量提供可访问的官方网址）
-- 请直接输出结构清晰的中文 Markdown，不要包含多余的开场白或结束语。
-"""
+    results: list[dict[str, str]] = []
+    seen_urls: set[str] = set()
+
+    with DDGS() as ddgs:
+        for category, query in queries:
+            try:
+                hits = ddgs.text(query, region="cn-zh", max_results=6)
+                for item in hits or []:
+                    href = (item.get("href") or "").strip()
+                    title = (item.get("title") or "").strip()
+                    body = (item.get("body") or "").strip()
+                    if not href or href in seen_urls:
+                        continue
+                    seen_urls.add(href)
+                    results.append(
+                        {
+                            "category": category,
+                            "title": title,
+                            "href": href,
+                            "body": body,
+                        }
+                    )
+            except Exception as exc:
+                print(f"[WARN] 搜索「{category}」失败: {exc}", file=sys.stderr)
+            time.sleep(1.0)
+
+    return results
 
 
-def collect_competitions(api_key: str, model: str, today: str) -> tuple[str, list[tuple[str, str]]]:
-    client = genai.Client(api_key=api_key)
-    response = client.models.generate_content(
+def format_fallback_markdown(results: list[dict[str, str]], today: str) -> str:
+    if not results:
+        return f"截至 {today} 暂未检索到新的大模型与算法竞赛信息，请稍后直接访问昇腾社区、阿里云天池、腾讯高校合作或 Kaggle 官网查看。"
+
+    lines = [f"以下为 {today} 自动检索到的最新大模型与算法竞赛相关网页（按平台分类）：\n"]
+    by_cat: dict[str, list[dict[str, str]]] = {}
+    for item in results:
+        by_cat.setdefault(item["category"], []).append(item)
+
+    for cat, items in by_cat.items():
+        lines.append(f"## {cat}\n")
+        for it in items:
+            lines.append(f"- **[{it['title']}]({it['href']})**：{it['body']}")
+        lines.append("")
+    return "\n".join(lines)
+
+
+def summarize_with_github_models(
+    token: str,
+    model: str,
+    today: str,
+    results: list[dict[str, str]],
+) -> str:
+    if not results:
+        return format_fallback_markdown(results, today)
+
+    context_blocks = []
+    for idx, item in enumerate(results, start=1):
+        context_blocks.append(
+            f"[{idx}] 分类: {item['category']}\n"
+            f"标题: {item['title']}\n"
+            f"链接: {item['href']}\n"
+            f"摘要: {item['body']}"
+        )
+    context_text = "\n\n".join(context_blocks)
+
+    prompt = f"""今天是 {today}（北京时间）。以下是刚刚实时联网搜索到的关于大模型与算法比赛的网页结果：
+
+{context_text}
+
+请你严格基于以上检索结果，整理一份结构清晰、简洁实用的中文 Markdown 比赛周报，要求：
+1. 按平台分节：**一、华为昇腾**、**二、阿里云天池**、**三、腾讯**、**四、其他平台（CCF / DataFountain / Kaggle 等）**。
+2. 优先列出**报名尚未截止**或**即将开赛**的重点赛事；如果某个大厂在检索结果中暂无正在报名的比赛，请客观说明当前暂无在报赛事，并简要给出检索到的最新动态或下届参考时间。
+3. 每个比赛必须包含：
+   - **比赛名称**（带官方/来源链接）
+   - **报名时间 / 截止时间**（严格依据检索结果，未提及的请注明“以官网公告为准”，不要编造日期）
+   - **比赛内容简要概括**（赛题方向、亮点或奖金）
+4. 直接输出 Markdown 正文，不要加多余开场白或结束语。"""
+
+    client = OpenAI(base_url=GITHUB_MODELS_ENDPOINT, api_key=token)
+    response = client.chat.completions.create(
         model=model,
-        contents=build_prompt(today),
-        config=types.GenerateContentConfig(
-            tools=[types.Tool(google_search=types.GoogleSearch())],
-            temperature=0.2,
-        ),
+        messages=[
+            {"role": "system", "content": "你是一个严谨的 AI 竞赛信息整理助手，只基于给定搜索结果进行总结，不编造事实或日期。"},
+            {"role": "user", "content": prompt},
+        ],
+        temperature=0.2,
+        max_tokens=2000,
     )
 
-    text = (response.text or "").strip()
-    if not text:
-        raise RuntimeError("Gemini 返回内容为空，请检查 API Key、配额或模型名称。")
-
-    sources: list[tuple[str, str]] = []
-    seen_urls: set[str] = set()
-    try:
-        candidates = response.candidates or []
-        if candidates and candidates[0].grounding_metadata:
-            chunks = candidates[0].grounding_metadata.grounding_chunks or []
-            for chunk in chunks:
-                web = getattr(chunk, "web", None)
-                if web and getattr(web, "uri", None) and web.uri not in seen_urls:
-                    seen_urls.add(web.uri)
-                    title = getattr(web, "title", None) or web.uri
-                    sources.append((title, web.uri))
-    except Exception:
-        pass
-
-    return text, sources
+    content = (response.choices[0].message.content or "").strip()
+    if not content:
+        raise RuntimeError("GitHub Models 返回内容为空。")
+    return content
 
 
-def render_html(md_content: str, sources: list[tuple[str, str]], today: str) -> str:
+def render_html(md_content: str, results: list[dict[str, str]], today: str) -> str:
     body_html = markdown.markdown(
         md_content,
         extensions=["extra", "sane_lists", "nl2br"],
     )
 
     sources_html = ""
-    if sources:
+    if results:
         items = "".join(
-            f'<li><a href="{uri}" style="color:#1a73e8;text-decoration:none;">{title}</a></li>'
-            for title, uri in sources[:12]
+            f'<li><a href="{it["href"]}" style="color:#1a73e8;text-decoration:none;">[{it["category"]}] {it["title"]}</a></li>'
+            for it in results[:12]
         )
         sources_html = f"""
         <hr style="border:none;border-top:1px solid #e5e7eb;margin:24px 0;">
@@ -158,18 +214,29 @@ def main() -> int:
     parser.add_argument("--dry-run", action="store_true", help="Only generate preview HTML without sending email.")
     args = parser.parse_args()
 
-    api_key = os.environ.get("GEMINI_API_KEY", "").strip()
-    if not api_key:
-        print("ERROR: 缺少环境变量 GEMINI_API_KEY。", file=sys.stderr)
-        return 1
-
-    model = os.environ.get("GEMINI_MODEL", "").strip() or DEFAULT_MODEL
-    today = get_beijing_today()
+    now_bj = get_beijing_now()
+    today = now_bj.strftime("%Y-%m-%d")
     subject = f"每周大模型与算法比赛汇总（{today}）"
 
-    print(f"[{today}] 正在使用 {model} 联网搜集最新大模型与算法比赛...")
-    md_content, sources = collect_competitions(api_key=api_key, model=model, today=today)
-    html_body = render_html(md_content, sources, today)
+    print(f"[{today}] 正在联网搜索最新大模型与算法比赛...")
+    results = search_competitions(now_bj)
+    print(f"共检索到 {len(results)} 条相关网页结果。")
+
+    github_token = os.environ.get("GITHUB_TOKEN", "").strip()
+    model = os.environ.get("LLM_MODEL", "").strip() or DEFAULT_MODEL
+
+    if github_token:
+        try:
+            print(f"正在使用 GitHub Models ({model}) 整理比赛汇总...")
+            md_content = summarize_with_github_models(github_token, model, today, results)
+        except Exception as exc:
+            print(f"[WARN] GitHub Models 整理失败，将降级为直接输出检索列表: {exc}", file=sys.stderr)
+            md_content = format_fallback_markdown(results, today)
+    else:
+        print("[INFO] 未提供 GITHUB_TOKEN，直接输出检索列表。")
+        md_content = format_fallback_markdown(results, today)
+
+    html_body = render_html(md_content, results, today)
 
     if args.dry_run:
         out_path = f"preview_{today}.html"
